@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141814">
+  <title>Board Lens</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main id="view" aria-label="Live chessboard camera">
+    <video id="camera" playsinline muted hidden></video>
+    <img id="demo" src="./demo.jpg" alt="" hidden>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+    <output id="move-description" class="sr-only" aria-live="polite"></output>
+    <div id="welcome">
+      <h1>Board Lens</h1>
+      <p>Point your camera at a chessboard.</p>
+      <div class="row">
+        <button id="start" class="primary" type="button">Start camera</button>
+        <button id="demo-button" type="button">Try demo</button>
+      </div>
+    </div>
+    <button id="show-settings" type="button" aria-label="Camera settings" hidden>⚙</button>
+    <div id="notice" role="status" hidden></div>
+  </main>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <header>
+      <h2 id="settings-title">Camera settings</h2>
+      <button id="close-settings" type="button" aria-label="Close settings">×</button>
+    </header>
+    <fieldset>
+      <legend>Show moves for</legend>
+      <label><input type="radio" name="side" value="w" checked> White</label>
+      <label><input type="radio" name="side" value="b"> Black</label>
+      <label><input type="radio" name="side" value="both"> Both</label>
+    </fieldset>
+    <div class="row">
+      <button id="calibrate" type="button">Mark board corners</button>
+      <button id="rotate" type="button">Rotate orientation</button>
+    </div>
+    <details>
+      <summary>Set position</summary>
+      <label for="fen">Position (FEN)</label>
+      <input id="fen" spellcheck="false" autocomplete="off">
+      <label for="turn">Side to move for camera imports</label>
+      <select id="turn"><option value="w">White</option><option value="b">Black</option></select>
+      <div class="row">
+        <button id="read" type="button">Read camera</button>
+        <button id="load" type="button">Apply position</button>
+        <button id="reset" type="button">New game</button>
+      </div>
+    </details>
+    <div class="connection">
+      <p id="engine-status" role="status">Browser engine</p>
+      <div class="row">
+        <button id="connect" type="button">Connect this Mac</button>
+        <button id="pair" type="button" hidden>Pair a phone</button>
+      </div>
+      <label id="pairing-label" for="pairing-url" hidden>Open this private link on your phone</label>
+      <input id="pairing-url" readonly hidden>
+    </div>
+    <p id="settings-status" role="status"></p>
+    <button id="stop" type="button">Stop camera</button>
+  </dialog>
+</body>
+</html>
