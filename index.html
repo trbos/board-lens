@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141814">
   <title>Board Lens</title>
-  <link rel="stylesheet" href="./style.css">
-  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./style.css?v=2">
+  <script type="module" src="./app.js?v=2"></script>
 </head>
 <body>
   <main id="view" aria-label="Live chessboard camera">
@@ -44,9 +44,10 @@
       <summary>Set position</summary>
       <label for="fen">Position (FEN)</label>
       <input id="fen" spellcheck="false" autocomplete="off">
-      <label for="turn">Side to move for camera imports</label>
-      <select id="turn"><option value="w">White</option><option value="b">Black</option></select>
+      <label for="turn">Side to move when starting midgame</label>
+      <select id="turn"><option value="auto">My side</option><option value="w">White</option><option value="b">Black</option></select>
       <div class="row">
+        <button id="rescan" type="button">Rescan current position</button>
         <button id="read" type="button">Read camera</button>
         <button id="load" type="button">Apply position</button>
         <button id="reset" type="button">New game</button>
@@ -54,12 +55,20 @@
     </details>
     <div class="connection">
       <p id="engine-status" role="status">Browser engine</p>
+      <p id="device-status" role="status"></p>
       <div class="row">
         <button id="connect" type="button">Connect this Mac</button>
-        <button id="pair" type="button" hidden>Pair a phone</button>
+        <button id="pair" type="button" hidden>Pair an iPad or phone</button>
       </div>
-      <label id="pairing-label" for="pairing-url" hidden>Open this private link on your phone</label>
-      <input id="pairing-url" readonly hidden>
+      <div id="pairing-panel" hidden>
+        <p>Scan this code with the iPad Camera app.</p>
+        <canvas id="pairing-qr" role="img" aria-label="QR code for pairing with this Mac"></canvas>
+        <details>
+          <summary>Use a pairing link</summary>
+          <label for="pairing-url">Private pairing link</label>
+          <input id="pairing-url" readonly>
+        </details>
+      </div>
     </div>
     <p id="settings-status" role="status"></p>
     <button id="stop" type="button">Stop camera</button>

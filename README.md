@@ -4,13 +4,14 @@ Board Lens puts a Stockfish move arrow over a local camera view. Start the camer
 
 The same view recognizes standard physical boards and the current light and dark Duolingo pieces. No Duolingo account or connection is required. For a tilted or partly cropped board, open Camera settings and mark the four corners. This manual alignment works best with a steady camera.
 
-Starting from the initial layout tracks turns, castling, promotions, and captures through observed legal moves. A camera cannot tell whose turn it is or recover earlier moves from a single frame. Midgame detection assumes the selected side is to move and omits castling and en passant rights. Use **Set position** to review or enter the full FEN and choose the correct turn.
+Board Lens can start from the initial layout or a game already in progress. For a midgame start, it waits for the position to stabilize and uses the side selected under **Set position**. It tracks turns and legal moves after that. If the position requires earlier castling or en passant rights, enter the full FEN.
 
 ## Mac engine
 
 Run the helper alongside the existing **Local Next Chess Move** project on a Mac:
 
 ```sh
+python3 -m pip install --user -r mac-requirements.txt
 python3 -B mac_bridge.py --public-url https://trbos.github.io/board-lens/
 ```
 
@@ -18,7 +19,7 @@ It serves the application at http://127.0.0.1:8785/ and connects to native Stock
 
 On the published site in Chrome on the same Mac, use **Connect this Mac** in Camera settings once and allow loopback access if Chrome asks. The browser checks the existing permission on subsequent visits.
 
-To use the phone camera with the Mac engine, open http://127.0.0.1:8785/?host=1 on the Mac and choose **Pair a phone**. Open the private pairing link on your phone and leave the Mac tab open. The phone remembers the pairing. This uses PeerJS for signaling and WebRTC for positions and moves. Camera frames stay on the capturing device. The browser has its own Stockfish Worker when the Mac is unavailable.
+For the first visit on an iPad, open http://127.0.0.1:8785/?host=1 on the Mac and choose **Pair an iPad or phone**. Scan the private link with the iPad Camera app. The iPad remembers the Mac and reconnects while the native helper is running. The two devices exchange end-to-end encrypted chess positions and moves through [EMQX](https://www.emqx.com/en/mqtt/public-mqtt5-broker). The camera processes frames on the capturing device. Browser Stockfish is available when the Mac is offline.
 
 ## GitHub Pages
 
@@ -29,4 +30,4 @@ Publish the project root from the default branch in the repository's Pages setti
 - [Chess.js](https://github.com/jhlywa/chess.js) parses positions and generates legal moves.
 - [ONNX Runtime Web](https://onnxruntime.ai/docs/get-started/with-javascript/web.html) runs the physical-board models in a browser worker. Those pretrained models are loaded from a pinned [Let-It-Chessify release tree](https://github.com/shivanshbtr/Let-It-Chessify-apk/tree/914d6f83cfaf76c2657965c83b96f3d9572ed65c/android/app/src/main/assets/models).
 - [Stockfish.js](https://github.com/nmrugg/stockfish.js) supplies the browser engine under GPL-3.0. The Mac helper reuses the existing native engine.
-- [PeerJS](https://github.com/peers/peerjs) provides WebRTC signaling for optional phone pairing.
+- [MQTT.js](https://github.com/mqttjs/MQTT.js) and [Eclipse Paho](https://eclipse.dev/paho/) move the encrypted pairing messages. The QR code generator is by [Kazuhiko Arase](https://github.com/kazuhikoarase/qrcode-generator).

@@ -1,78 +1,59 @@
-import {macMove, onMacBridge} from "./engine.js";
-import {validateFen} from "./position.js";
+import {onMacBridge} from "./engine.js";
 
 const savedHost = "board-lens-host-key";
 const savedMac = "board-lens-paired-mac";
-const loadPeer = () => import("https://esm.sh/peerjs@1.5.5?bundle").then(module => module.Peer ?? module.default);
 const secretPattern = /^[0-9a-f]{36}$/;
-const validFen = fen => typeof fen === "string" && fen.length <= 120 && validateFen(fen).ok;
+const broker = "wss://broker.emqx.io:8084/mqtt";
+const mqttModule = "https://cdn.jsdelivr.net/npm/mqtt@5.14.1/dist/mqtt.esm.js";
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 function hex(bytes) {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function hostId(secret) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
-  return "board-lens-" + hex(new Uint8Array(digest)).slice(0, 38);
+function derive(purpose, secret) {
+  return crypto.subtle.digest("SHA-256", encoder.encode("board-lens-" + purpose + "-v1:" + secret));
 }
 
-function peerReady(peer) {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Pairing service timed out.")), 10000);
-    peer.once("open", () => { clearTimeout(timeout); resolve(); });
-    peer.once("error", error => { clearTimeout(timeout); reject(error); });
+async function configureMac(previousKey) {
+  const result = await fetch("/api/pairing", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({previousKey}), signal: AbortSignal.timeout(5000),
   });
+  const data = await result.json();
+  if (!result.ok || !secretPattern.test(data.secret ?? "")) {
+    throw new Error(data.error ?? "The Mac pairing service is unavailable.");
+  }
+  localStorage.setItem(savedHost, data.secret);
+  return data.secret;
 }
 
-let host = null;
 export async function pairingLink(publicUrl) {
-  if (!onMacBridge || !publicUrl) throw new Error("Open the Mac helper to create a pairing link.");
-  let secret = localStorage.getItem(savedHost);
-  if (!secretPattern.test(secret ?? "")) {
-    secret = hex(crypto.getRandomValues(new Uint8Array(18)));
-    localStorage.setItem(savedHost, secret);
-  }
-  if (!host || host.destroyed || host.disconnected) {
-    host?.destroy();
-    const Peer = await loadPeer();
-    host = new Peer(await hostId(secret));
-    host.on("connection", connection => {
-      let allowed = false;
-      let working = false;
-      const timer = setTimeout(() => { if (!allowed) connection.close(); }, 5000);
-      connection.on("close", () => clearTimeout(timer));
-      connection.on("data", async request => {
-        if (!allowed) {
-          if (request?.type !== "hello" || request.secret !== secret) { connection.close(); return; }
-          allowed = true;
-          clearTimeout(timer);
-          connection.send({type: "ready"});
-          return;
-        }
-        if (request?.type !== "search" || typeof request.id !== "string" || !validFen(request.fen)) return;
-        if (working) { connection.send({id: request.id, error: "Mac engine is busy."}); return; }
-        working = true;
-        try {
-          const move = await macMove(request.fen);
-          if (connection.open) connection.send({id: request.id, move});
-        } catch (error) {
-          if (connection.open) connection.send({id: request.id, error: error.message});
-        } finally {
-          working = false;
-        }
-      });
-    });
-    try {
-      await peerReady(host);
-    } catch (error) {
-      host.destroy();
-      host = null;
-      throw error;
-    }
-  }
+  if (!onMacBridge || !publicUrl) throw new Error("Open the Mac helper to pair a device.");
+  const stored = localStorage.getItem(savedHost);
+  const secret = await configureMac(secretPattern.test(stored ?? "") ? stored : null);
   const link = new URL(publicUrl);
+  link.searchParams.set("v", "2");
   link.hash = "mac=" + secret;
   return link.href;
+}
+
+export function resumeMacHost(publicUrl) {
+  if (onMacBridge && publicUrl && secretPattern.test(localStorage.getItem(savedHost) ?? "")) {
+    return pairingLink(publicUrl);
+  }
+  return Promise.resolve(null);
+}
+
+export async function pairingStatus() {
+  if (!onMacBridge) return null;
+  try {
+    const response = await fetch("/api/pairing", {signal: AbortSignal.timeout(2000)});
+    return response.ok ? response.json() : null;
+  } catch {
+    return null;
+  }
 }
 
 function linkedSecret() {
@@ -84,67 +65,102 @@ function linkedSecret() {
   return localStorage.getItem(savedMac);
 }
 
+async function seal(key, topic, data) {
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({name: "AES-GCM", iv: nonce, additionalData: encoder.encode(topic)},
+    key, encoder.encode(JSON.stringify(data)));
+  return btoa(String.fromCharCode(...nonce, ...new Uint8Array(cipher)));
+}
+
+async function unseal(key, topic, message) {
+  if (message.length > 1024) return null;
+  const packed = Uint8Array.from(atob(message.toString()), char => char.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({name: "AES-GCM", iv: packed.slice(0, 12),
+    additionalData: encoder.encode(topic)}, key, packed.slice(12));
+  return JSON.parse(decoder.decode(plain));
+}
+
 export async function connectSavedMac(onChange) {
   const secret = linkedSecret();
   if (!secretPattern.test(secret ?? "") || onMacBridge) return null;
-  const Peer = await loadPeer();
-  const peer = new Peer();
-  const requests = new Map();
-  try {
-    await peerReady(peer);
-  } catch (error) {
-    peer.destroy();
-    throw error;
+  const [library, roomHash, keyHash] = await Promise.all([
+    import(mqttModule), derive("room", secret), derive("aes", secret),
+  ]);
+  const key = await crypto.subtle.importKey("raw", keyHash, "AES-GCM", false, ["encrypt", "decrypt"]);
+  const room = "board-lens/v1/" + hex(new Uint8Array(roomHash));
+  const device = hex(crypto.getRandomValues(new Uint8Array(12)));
+  const hostTopic = room + "/mac";
+  const deviceTopic = room + "/device/" + device;
+  const connect = library.connect ?? library.default.connect;
+  const mqtt = connect(broker, {
+    clientId: "bl-ipad-" + device, protocolVersion: 4, reconnectPeriod: 2300,
+    connectTimeout: 9000, keepalive: 25, clean: true, resubscribe: false,
+  });
+  const pending = new Map();
+  let lastReady = 0;
+
+  async function post(data) {
+    if (!mqtt.connected) throw new Error("The Mac relay is reconnecting.");
+    const message = await seal(key, hostTopic, {...data, device, at: Date.now()});
+    if (!mqtt.connected) throw new Error("The Mac relay is reconnecting.");
+    mqtt.publish(hostTopic, message, {qos: 0, retain: false});
   }
-  const connection = peer.connect(await hostId(secret), {reliable: true});
+
   const client = {
     ready: false,
     closed: false,
-    async analyze(fen) {
-      if (!client.ready) throw new Error("The paired Mac is offline.");
+    analyze(fen) {
+      if (!client.ready) return Promise.reject(new Error("The paired Mac is offline."));
       const id = crypto.randomUUID();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          requests.delete(id);
-          reject(new Error("The paired Mac timed out."));
-        }, 5000);
-        requests.set(id, {resolve, reject, timer});
-        connection.send({type: "search", id, fen});
+        const timer = setTimeout(() => finish(id, new Error("The Mac did not answer.")), 4200);
+        pending.set(id, {resolve, reject, timer});
+        post({type: "search", id, fen}).catch(error => finish(id, error));
       });
     },
   };
-  function disconnect() {
-    if (client.closed) return;
-    client.ready = false;
-    client.closed = true;
-    clearTimeout(timeout);
-    onChange();
-    peer.destroy();
-  }
-  const timeout = setTimeout(() => { if (!client.ready) disconnect(); }, 8000);
-  connection.on("open", () => connection.send({type: "hello", secret}));
-  connection.on("data", message => {
-    if (message?.type === "ready") {
-      clearTimeout(timeout);
-      client.ready = true;
-      onChange();
-      return;
-    }
-    const request = requests.get(message?.id);
-    if (!request) return;
-    requests.delete(message.id);
-    clearTimeout(request.timer);
-    if (message.error) request.reject(new Error(message.error));
-    else request.resolve(message.move);
-  });
-  connection.on("close", disconnect);
-  connection.on("error", disconnect);
-  return client;
-}
 
-export function resumeMacHost(publicUrl) {
-  if (onMacBridge && publicUrl && secretPattern.test(localStorage.getItem(savedHost) ?? "")) {
-    return pairingLink(publicUrl);
+  function finish(id, error, move) {
+    const request = pending.get(id);
+    if (!request) return;
+    pending.delete(id);
+    clearTimeout(request.timer);
+    if (error) request.reject(error);
+    else request.resolve(move);
   }
-  return Promise.resolve(null);
+
+  function markReady(value) {
+    if (value === client.ready) return;
+    client.ready = value;
+    onChange();
+  }
+
+  function hello() {
+    if (Date.now() - lastReady > 22000) markReady(false);
+    if (mqtt.connected) post({type: "hello"}).catch(() => {});
+  }
+
+  mqtt.on("connect", () => mqtt.subscribe(deviceTopic, {qos: 0}, error => {
+    if (!error) hello();
+  }));
+  mqtt.on("message", async (topic, payload, packet) => {
+    if (topic !== deviceTopic || packet.retain) return;
+    try {
+      const reply = await unseal(key, topic, payload);
+      if (reply?.type === "ready") {
+        lastReady = Date.now();
+        markReady(true);
+      } else if (reply?.type === "result") {
+        finish(reply.id, reply.error ? new Error(reply.error) : null, reply.move);
+      }
+    } catch { /* Incorrectly authenticated messages are discarded. */ }
+  });
+  mqtt.on("close", () => {
+    markReady(false);
+    pending.forEach((_request, id) => finish(id, new Error("The Mac relay disconnected.")));
+  });
+  mqtt.on("error", () => markReady(false));
+  setInterval(hello, 6500);
+  addEventListener("visibilitychange", () => { if (!document.hidden) hello(); });
+  return client;
 }

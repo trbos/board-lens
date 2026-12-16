@@ -1,5 +1,7 @@
-export {Chess, validateFen} from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/dist/esm/chess.js";
+import {Chess, validateFen} from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/dist/esm/chess.js";
 import {cameraIndex} from "./geometry.js";
+
+export {Chess, validateFen};
 
 // Background followed by the physical classifier's label order.
 export const labels = ".KQRBNPkqrbnp";
@@ -63,4 +65,24 @@ export function cameraFen(squares, rotation, turn) {
     return pieces.replace(/\.+/g, space => String(space.length));
   });
   return ranks.join("/") + " " + turn + " - - 0 1";
+}
+
+const startFen = new Chess().fen();
+
+export function openingPosition(squares, turn, rotation, fixedOrientation = false) {
+  if (squares.filter(square => Math.max(...square) < 0.55).length > 4) return null;
+  const orientations = fixedOrientation ? [rotation] : [rotation, ...rotations.filter(item => item !== rotation)];
+  for (const candidate of orientations) {
+    const fen = cameraFen(squares, candidate, turn);
+    if (placement(fen) === placement(startFen)) return {fen: startFen, rotation: candidate};
+    if (!validateFen(fen).ok) continue;
+    const game = new Chess(fen);
+    const pieces = game.board().flat().filter(Boolean);
+    if (pieces.length > 32 || ["w", "b"].some(color =>
+      pieces.filter(piece => piece.color === color && piece.type === "p").length > 8)) continue;
+    const oppositeKing = pieces.find(piece => piece.color !== turn && piece.type === "k");
+    if (!oppositeKing || game.isAttacked(oppositeKing.square, turn)) continue;
+    return {fen, rotation: candidate};
+  }
+  return null;
 }

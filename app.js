@@ -1,7 +1,7 @@
 import {boardCorners, orderedCorners, projection, squareOrigin} from "./geometry.js";
-import {Chess, validateFen, cameraFen, interpret} from "./position.js";
+import {Chess, validateFen, cameraFen, interpret, openingPosition} from "./position.js?v=2";
 import {macAvailable, onMacBridge, recommend} from "./engine.js";
-import {connectSavedMac, pairingLink, resumeMacHost} from "./pairing.js";
+import {connectSavedMac, pairingLink, pairingStatus, resumeMacHost} from "./pairing.js?v=2";
 
 const el = id => document.getElementById(id);
 const video = el("camera");
@@ -132,6 +132,12 @@ function allowedSide() {
   return side === "both" || side === chess.turn();
 }
 
+function startingTurn() {
+  const selected = el("turn").value;
+  if (selected !== "auto") return selected;
+  return document.querySelector('input[name="side"]:checked').value === "b" ? "b" : "w";
+}
+
 function setMove(move) {
   solution = move;
   el("move-description").textContent = move ? "Next move " + move.san : "";
@@ -211,6 +217,7 @@ function updateReading(data) {
   if (!corners) {
     boardStable = false;
     pendingPhysicalMove = null;
+    initialReading = null;
     uncertainFrames += 1;
     if (uncertainFrames === 3) notice("Keep the whole board in view, or tap settings to mark the corners.", 5500);
     draw();
@@ -220,9 +227,27 @@ function updateReading(data) {
   lastReading = data.squares;
   const result = interpret(chess, lastReading, preferredRotation);
   rotation = result.rotation;
+  if (bootstrapping) {
+    const observed = openingPosition(lastReading, startingTurn(), rotation, preferredRotation !== null);
+    if (!observed) {
+      initialReading = null;
+      uncertainFrames += 1;
+      if (uncertainFrames === 5) notice("Steady the camera, or set the current position in settings.", 5500);
+      draw();
+      return;
+    }
+    const same = observed.fen === initialReading?.fen && observed.rotation === initialReading?.rotation;
+    initialReading = {...observed, frames: same ? initialReading.frames + 1 : 1};
+    if (initialReading.frames < 3) return;
+    rotation = observed.rotation;
+    setPosition(observed.fen);
+    boardStable = true;
+    notice("");
+    requestMove();
+    return;
+  }
   if (result.kind === "same") {
     boardStable = true;
-    bootstrapping = false;
     pendingPhysicalMove = null;
     uncertainFrames = 0;
     if (el("notice").textContent.startsWith("Could not read")) notice("");
@@ -233,7 +258,6 @@ function updateReading(data) {
       engineKey = null;
       setMove(null);
       boardStable = true;
-      bootstrapping = false;
     } else {
       pendingPhysicalMove = result.move.lan;
       boardStable = false;
@@ -242,21 +266,7 @@ function updateReading(data) {
     boardStable = false;
     pendingPhysicalMove = null;
     uncertainFrames += 1;
-    if (bootstrapping) {
-      const side = document.querySelector('input[name="side"]:checked').value;
-      const fen = cameraFen(lastReading, rotation, side === "both" ? el("turn").value : side);
-      const clear = lastReading.filter(square => Math.max(...square) < 0.55).length <= 4;
-      if (clear && validateFen(fen).ok) {
-        initialReading = initialReading?.fen === fen ? {fen, frames: initialReading.frames + 1} : {fen, frames: 1};
-        if (initialReading.frames >= 3) {
-          setPosition(fen);
-          boardStable = true;
-        }
-      } else {
-        initialReading = null;
-      }
-    }
-    if (uncertainFrames === 5 && !boardStable) notice("If you started midgame, open settings and choose Set position.", 5500);
+    if (uncertainFrames === 5) notice("Open settings to rescan the current position.", 5500);
   }
   draw();
   requestMove();
@@ -390,7 +400,7 @@ el("rotate").onclick = () => {
 };
 el("read").onclick = () => {
   if (!lastReading) { status.textContent = "Point the running camera at the board first."; return; }
-  el("fen").value = cameraFen(lastReading, rotation, el("turn").value);
+  el("fen").value = cameraFen(lastReading, rotation, startingTurn());
   status.textContent = "Check the detected position, then choose Apply position.";
 };
 el("load").onclick = () => {
@@ -401,7 +411,27 @@ el("load").onclick = () => {
   settings.close();
 };
 el("reset").onclick = () => { setPosition(new Chess().fen()); settings.close(); };
+el("rescan").onclick = () => {
+  if (!stream) { status.textContent = "Start the camera first."; return; }
+  bootstrapping = true;
+  initialReading = null;
+  uncertainFrames = 0;
+  boardStable = false;
+  setMove(null);
+  settings.close();
+  notice("Reading the current position…", 3500);
+};
+const storedSide = localStorage.getItem("board-lens-side");
+const storedTurn = localStorage.getItem("board-lens-starting-turn");
+if (["w", "b", "both"].includes(storedSide)) document.querySelector('input[name="side"][value="' + storedSide + '"]').checked = true;
+if (["auto", "w", "b"].includes(storedTurn)) el("turn").value = storedTurn;
+el("turn").onchange = () => {
+  localStorage.setItem("board-lens-starting-turn", el("turn").value);
+  initialReading = null;
+};
 document.querySelectorAll('input[name="side"]').forEach(input => input.addEventListener("change", () => {
+  localStorage.setItem("board-lens-side", input.value);
+  initialReading = null;
   engineKey = null;
   setMove(null);
   requestMove();
@@ -415,9 +445,10 @@ addEventListener("keydown", event => {
 
 function connectionChanged() {
   el("engine-status").textContent = peer?.ready ? "Paired Mac · Stockfish" :
-    mac ? "Mac engine · " + mac.threads + " CPU cores" : "Browser engine";
+    mac ? "Mac engine · " + mac.threads + " CPU cores" :
+      peer ? "Looking for your Mac · Browser engine available" : "Browser engine";
   el("pair").hidden = !onMacBridge || !mac?.publicUrl;
-  el("connect").hidden = Boolean(mac);
+  el("connect").hidden = Boolean(mac || peer);
   engineKey = null;
   requestMove();
 }
@@ -431,23 +462,44 @@ el("connect").onclick = async () => {
 };
 el("pair").onclick = async () => {
   el("pair").disabled = true;
+  status.textContent = "Starting pairing…";
   try {
-    const link = await pairingLink(mac.publicUrl);
+    const [{default: qrcode}, link] = await Promise.all([
+      import("./qr-code.mjs"), pairingLink(mac.publicUrl),
+    ]);
     el("pairing-url").value = link;
-    el("pairing-label").hidden = el("pairing-url").hidden = false;
-    try {
-      await navigator.clipboard.writeText(link);
-      status.textContent = "Private pairing link copied.";
-    } catch {
-      el("pairing-url").select();
-      status.textContent = "Copy this private link to your phone.";
+    const code = qrcode(0, "M");
+    code.addData(link);
+    code.make();
+    const display = el("pairing-qr");
+    const modules = code.getModuleCount();
+    const size = 8;
+    display.width = display.height = (modules + 8) * size;
+    const ink = display.getContext("2d");
+    ink.fillStyle = "#fff";
+    ink.fillRect(0, 0, display.width, display.height);
+    ink.fillStyle = "#000";
+    for (let row = 0; row < modules; row += 1) {
+      for (let col = 0; col < modules; col += 1) {
+        if (code.isDark(row, col)) ink.fillRect((col + 4) * size, (row + 4) * size, size, size);
+      }
     }
+    el("pairing-panel").hidden = false;
+    await refreshPairingStatus();
   } catch (error) {
     status.textContent = error.message || "Could not pair this Mac.";
   } finally {
     el("pair").disabled = false;
   }
 };
+
+async function refreshPairingStatus() {
+  if (!onMacBridge) return;
+  const result = await pairingStatus();
+  if (!result) return;
+  el("device-status").textContent = result.connected ? "Connected to your iPad." :
+    result.relayReady ? "Ready for your iPad." : "";
+}
 
 showSettingsControl();
 macAvailable().then(info => {
@@ -469,4 +521,8 @@ async function reconnectPeer() {
   }
 }
 reconnectPeer();
+if (onMacBridge) {
+  refreshPairingStatus();
+  setInterval(refreshPairingStatus, 2200);
+}
 if (!onMacBridge) setInterval(reconnectPeer, 12000);
